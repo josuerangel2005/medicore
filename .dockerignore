@@ -2,6 +2,11 @@ node_modules
 tests
 backups
 .git
+.github
+deploy
+odd
+.atl
+scripts
 .env
 .env.*
 *.md
