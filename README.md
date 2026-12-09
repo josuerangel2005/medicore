@@ -177,7 +177,7 @@ Edita los tres archivos en `/opt/medicore` (nunca los subas al repositorio):
 
 - `db.env`: `POSTGRES_PASSWORD` con una contraseña larga y segura.
 - `app.env`: `JWT_SECRET` (≥32 caracteres), `ADMIN_PASS` (≥12), `ADMIN_EMAIL`, `APP_PUBLIC_URL`, `CORS_ORIGIN` y, si aplica, SMTP y Cloudinary.
-- `.env`: `APP_TAG` con el tag inicial, `APP_DOMAIN` y `SMOKE_API_URL` / `SMOKE_FRONT_URL`.
+- `.env`: `APP_TAG` con el tag inicial, `APP_DOMAIN` y `SMOKE_API_URL` / `SMOKE_FRONT_URL` (ambos con la URL base, p. ej. `https://<IP-con-guiones>.sslip.io`, sin `/api/v1`: la prueba de humo agrega las rutas).
 
 `APP_DOMAIN` puede ser un dominio real con DNS `A` apuntando al Elastic IP o un nombre gratuito tipo `<IP-con-guiones>.sslip.io`; Caddy obtiene el certificado automáticamente.
 
