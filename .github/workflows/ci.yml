@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install test dependencies
+        run: npm ci
+
+      - name: Install backend test dependencies
+        # backend/ has no package-lock.json, so npm ci is not available there.
+        run: npm install --prefix backend --omit=dev
+
+      - name: Write CI environment
+        run: |
+          cat > .env <<'EOF'
+          POSTGRES_DB=medicore_his
+          POSTGRES_USER=medicore
+          POSTGRES_PASSWORD=ci_postgres_password_2026
+          JWT_SECRET=ci-only-jwt-secret-with-at-least-32-characters
+          ADMIN_USER=admin
+          ADMIN_PASS=TestAdmin-9f3c2b7a1d
+          ADMIN_EMAIL=admin@example.com
+          APP_PUBLIC_URL=http://127.0.0.1:3000
+          CLOUDINARY_URL=
+          SMTP_USER=
+          SMTP_APP_PASSWORD=
+          EOF
+
+      - name: Start PostgreSQL and app
+        run: docker compose up -d --build
+
+      - name: Wait for health endpoint
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/api/v1/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Health check did not pass; container logs:"
+          docker compose logs --no-color
+          exit 1
+
+      - name: Run tests
+        env:
+          BASE_URL: http://127.0.0.1:3000
+          ADMIN_USER: admin
+          ADMIN_PASS: TestAdmin-9f3c2b7a1d
+        run: npm test
+
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v

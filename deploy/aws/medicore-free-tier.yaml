@@ -1,0 +1,182 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: MediCore HIS - one free-plan ARM64 EC2 instance with Docker Compose and Caddy.
+
+Parameters:
+  KeyPairName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Existing EC2 key pair used for SSH access.
+  SshCidr:
+    Type: String
+    Description: IPv4 CIDR allowed to reach SSH (use your public IP/32).
+    AllowedPattern: '([0-9]{1,3}\.){3}[0-9]{1,3}/(2[4-9]|3[0-2])'
+    ConstraintDescription: Use an IPv4 /24, /25, /26, /27, /28, /29, /30, /31 or /32 CIDR.
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Description: Ubuntu 24.04 ARM64 AMI available in the selected region.
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    Description: Free-plan eligible instance type.
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t4g.micro
+      - t4g.small
+      - c7i-flex.large
+      - m7i-flex.large
+
+Conditions:
+  IsBurstable: !Or
+    - !Equals [!Ref InstanceType, t3.micro]
+    - !Equals [!Ref InstanceType, t3.small]
+    - !Equals [!Ref InstanceType, t4g.micro]
+    - !Equals [!Ref InstanceType, t4g.small]
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: medicore-vpc
+        - Key: Project
+          Value: medicore
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: medicore-public-subnet
+        - Key: Project
+          Value: medicore
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: medicore-internet-gateway
+        - Key: Project
+          Value: medicore
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: medicore-public-route-table
+        - Key: Project
+          Value: medicore
+
+  InternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: MediCore web and SSH access
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SshCidr
+          Description: SSH from the operator IP
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP for ACME and redirects
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS
+      Tags:
+        - Key: Name
+          Value: medicore-web-sg
+        - Key: Project
+          Value: medicore
+
+
+  ApiInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyPairName
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref WebSecurityGroup
+      MetadataOptions:
+        HttpTokens: required
+        HttpEndpoint: enabled
+      CreditSpecification: !If
+        - IsBurstable
+        - CPUCredits: standard
+        - !Ref AWS::NoValue
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 20
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: medicore-app
+        - Key: Project
+          Value: medicore
+
+  PublicIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: medicore-public-ip
+        - Key: Project
+          Value: medicore
+
+  PublicIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt PublicIp.AllocationId
+      InstanceId: !Ref ApiInstance
+
+Outputs:
+  PublicIp:
+    Description: Elastic IP used by the Caddy reverse proxy.
+    Value: !Ref PublicIp
+  InstanceId:
+    Description: EC2 instance identifier.
+    Value: !Ref ApiInstance
+  SshCommand:
+    Description: SSH command for the Ubuntu user.
+    Value: !Sub "ssh ubuntu@${PublicIp}"

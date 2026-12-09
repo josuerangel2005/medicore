@@ -95,6 +95,135 @@ Con `CLOUDINARY_URL` configurado, las fotos de usuarios, médicos y el logo del 
 
 ---
 
+## Despliegue en AWS (EC2 + Docker Compose + GHCR)
+
+Esta ruta reproduce el patrón de AgendaPro: una **EC2 ARM64** creada con CloudFormation, **Docker Compose** (app + PostgreSQL + Caddy), imagen publicada en **GHCR** por GitHub Actions y un **timer en la VM** que despliega automáticamente con health check, smoke test y rollback.
+
+> **Capa gratuita:** usa solo recursos elegibles del plan Free. Antes de crear nada, confirma que la cuenta está en **Free plan** y crea un **Zero spend budget** en AWS Budgets. La plantilla no crea NAT gateway, load balancer ni RDS.
+
+### 1. Sesión de AWS y llave SSH
+
+Usa tu propia sesión (no compartas credenciales de otros proyectos):
+
+```bash
+aws configure            # o: aws sso login --profile tu-perfil
+export AWS_PROFILE=tu-perfil   # solo si usas perfil
+aws sts get-caller-identity
+```
+
+Crea un key pair en la región elegida (ejemplo `us-east-2`) y descarga la llave `.pem`:
+
+```bash
+aws ec2 create-key-pair --key-name medicore --query KeyMaterial --output text > medicore.pem
+chmod 400 medicore.pem
+```
+
+### 2. Crear la infraestructura
+
+Obtén la AMI ARM64 más reciente de Ubuntu 24.04:
+
+```bash
+AMI_ID=$(aws ec2 describe-images --owners 099720109477 \
+  --filters \
+    'Name=name,Values=ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*' \
+    'Name=architecture,Values=arm64' \
+    'Name=state,Values=available' \
+  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
+```
+
+Crea el stack con tu IP en `SshCidr` (`/32`):
+
+```bash
+MY_IP=$(curl -s https://checkip.amazonaws.com)
+
+aws cloudformation deploy \
+  --region us-east-2 \
+  --stack-name medicore-free-tier \
+  --template-file deploy/aws/medicore-free-tier.yaml \
+  --parameter-overrides \
+    KeyPairName=medicore \
+    SshCidr=${MY_IP}/32 \
+    ImageId=${AMI_ID} \
+    InstanceType=t4g.small
+```
+
+Consulta la IP pública y el comando SSH:
+
+```bash
+aws cloudformation describe-stacks --region us-east-2 --stack-name medicore-free-tier \
+  --query 'Stacks[0].Outputs' --output table
+```
+
+### 3. Preparar la VM
+
+Copia los archivos de despliegue y el esquema/seed de la base de datos:
+
+```bash
+IP=<IP_PUBLICA>
+ssh -i medicore.pem ubuntu@${IP} 'mkdir -p /tmp/medicore'
+rsync -av --exclude '.git' deploy database ubuntu@${IP}:/tmp/medicore/
+ssh -i medicore.pem ubuntu@${IP} '\
+  sudo mkdir -p /opt/medicore && \
+  sudo cp -a /tmp/medicore/deploy/. /opt/medicore/ && \
+  sudo cp -a /tmp/medicore/database /opt/medicore/database && \
+  sudo /opt/medicore/bootstrap-vm.sh'
+```
+
+`bootstrap-vm.sh` instala Docker, crea el swap, configura el firewall y habilita los timers `medicore-auto-deploy` y `medicore-backup`.
+
+### 4. Configurar secretos
+
+Edita los tres archivos en `/opt/medicore` (nunca los subas al repositorio):
+
+- `db.env`: `POSTGRES_PASSWORD` con una contraseña larga y segura.
+- `app.env`: `JWT_SECRET` (≥32 caracteres), `ADMIN_PASS` (≥12), `ADMIN_EMAIL`, `APP_PUBLIC_URL`, `CORS_ORIGIN` y, si aplica, SMTP y Cloudinary.
+- `.env`: `APP_TAG` con el tag inicial, `APP_DOMAIN` y `SMOKE_API_URL` / `SMOKE_FRONT_URL`.
+
+`APP_DOMAIN` puede ser un dominio real con DNS `A` apuntando al Elastic IP o un nombre gratuito tipo `<IP-con-guiones>.sslip.io`; Caddy obtiene el certificado automáticamente.
+
+```bash
+sudo nano /opt/medicore/db.env
+sudo nano /opt/medicore/app.env
+sudo nano /opt/medicore/.env
+```
+
+El paquete GHCR debe ser legible por la VM. Si es privado, autentica Docker como root con un token con permiso `read:packages`:
+
+```bash
+sudo docker login ghcr.io -u josuerangel2005
+```
+
+### 5. Primer despliegue y CI/CD
+
+El flujo es: **push a `main` → CI (`npm ci` + `npm test`) → Deploy (build ARM64 y push a GHCR) → timer de la VM cada 5 minutos → pull, health check, smoke test y rollback automático si falla**.
+
+Cuando el workflow `Deploy` publique la primera imagen, despliega manualmente el tag `sha-<7 caracteres>`:
+
+```bash
+sudo /opt/medicore/deploy.sh sha-<commit>
+```
+
+Verifica logs y estado:
+
+```bash
+sudo journalctl -u medicore-auto-deploy -n 100 --no-pager
+sudo journalctl -u medicore-backup -n 50 --no-pager
+```
+
+- Rollback manual: `sudo /opt/medicore/deploy.sh --rollback`.
+- Backups diarios: `medicore-backup.timer` (retención 7 días en `/opt/medicore/backups`).
+- Si un tag falla y el timer lo omite, borra `/opt/medicore/state/failed_tag` para reintentar.
+- En GitHub, el job de despliegue usa el environment `production`; el paquete debe permitir lectura a la VM (público o `docker login`).
+
+Para eliminar la infraestructura (haz un backup antes, porque se pierde el volumen de PostgreSQL):
+
+```bash
+aws cloudformation delete-stack --region us-east-2 --stack-name medicore-free-tier
+aws cloudformation wait stack-delete-complete --region us-east-2 --stack-name medicore-free-tier
+```
+
+---
+
 ## Ejecución local sin Docker
 
 1. Crea una base de datos en PostgreSQL (`medicore_his`) y ejecuta en orden:

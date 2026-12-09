@@ -1,0 +1,107 @@
+name: medicore
+
+# Production stack for one Free-plan ARM64 EC2 instance.
+# Secrets are not stored in this file:
+#   /opt/medicore/.env      installation values (APP_DOMAIN, APP_TAG, SMOKE_*)
+#   /opt/medicore/app.env   application secrets (JWT_SECRET, ADMIN_PASS, SMTP, Cloudinary)
+#   /opt/medicore/db.env    PostgreSQL credentials
+# The SQL files mounted into PostgreSQL live in /opt/medicore/database.
+
+services:
+  app:
+    image: "${APP_IMAGE:-ghcr.io/josuerangel2005/medicore/app}:${APP_TAG:?set APP_TAG in /opt/medicore/.env}"
+    env_file:
+      - "${APP_ENV_FILE:-/opt/medicore/app.env}"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/v1/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    mem_limit: "${APP_MEM_LIMIT:-768m}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - edge
+      - internal
+
+  db:
+    image: postgres:16-alpine
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=30
+    env_file:
+      - "${DB_ENV_FILE:-/opt/medicore/db.env}"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - "${DATABASE_DIR:-/opt/medicore/database}/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro"
+      - "${DATABASE_DIR:-/opt/medicore/database}/02_seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN:?set APP_DOMAIN in /opt/medicore/.env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - edge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  db_data:
+
+networks:
+  edge:
+  internal:
+    internal: true

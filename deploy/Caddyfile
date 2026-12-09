@@ -1,0 +1,12 @@
+# Caddy terminates TLS for APP_DOMAIN and proxies to the app container.
+# APP_DOMAIN can be a real DNS name or an sslip.io name such as 203.0.113.10.sslip.io.
+{$APP_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:3000
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
