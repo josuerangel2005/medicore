@@ -1,0 +1,18 @@
+services:
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    container_name: medicore-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+
+  app:
+    environment:
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_SECURE: "false"
+      SMTP_REQUIRE_TLS: "false"
+      SMTP_USER: dev-mailbox
+      SMTP_APP_PASSWORD: dev-mailbox-password
+      SMTP_FROM: medicore@example.test
+      SMTP_FROM_NAME: "MediCore HIS · Desarrollo"
